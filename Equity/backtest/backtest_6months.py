@@ -8,7 +8,8 @@ then Target 1 or Stop Loss, whichever comes first).
 Install : pip install yfinance pandas numpy openpyxl requests
 Run     : python backtest_6months.py                      (same settings as the evening scan: every
                                                            NSE-listed stock, smallcap mode, 15 picks, score 60+)
-Options : --months 6            how far back to test
+Options : --months 6            how far back to test (24 = two years; needs --period 5y)
+          --cost 0.3            round-trip cost per trade in % taken off every trade (0 = none)
           --universe NSE_LISTED NIFTY50 | NIFTY100 | NIFTY200 | NIFTY500 | NSE_LISTED | ...
           --strict              strict filters only (no smallcap 2nd pass)
           --picks 15            picks per day        --min-score 60   minimum score for a pick
@@ -115,6 +116,17 @@ def scan_day(asof, data, cache, m, sectors, names, fn, min_score, max_picks):
     return [r for r in cands if r["Base Score"] >= min_score][:max_picks]
 
 
+def apply_costs(res, cost_pct):
+    """Take the round-trip cost off every trade that was bought (closed or still open)."""
+    if not cost_pct or res.empty:
+        return res
+    res = res.copy()
+    bought = (res["Entry Hit?"] == "YES") & res["Gain/Loss %"].notna()
+    res.loc[bought, "Gain/Loss %"] = res.loc[bought, "Gain/Loss %"] - cost_pct
+    res.loc[bought, "Gain/Loss Rs"] = res.loc[bought, "Gain/Loss Rs"] - res.loc[bought, "Invested Rs"] * cost_pct / 100
+    return res
+
+
 def peak_money(res):
     """Most money tied up in open trades on any one day, if every pick was taken."""
     ent = res[res["Entry Hit?"] == "YES"]
@@ -137,7 +149,9 @@ def main():
     ap.add_argument("--strict", action="store_true", help="strict filters only (no smallcap 2nd pass)")
     ap.add_argument("--picks", type=int, default=n.MAX_PICKS)
     ap.add_argument("--min-score", type=int, default=n.MIN_SCORE)
-    ap.add_argument("--period", default="3y", help="price history to download (must cover the test + 1 year)")
+    ap.add_argument("--period", default="5y", help="price history to download (must cover the test + 1 year)")
+    ap.add_argument("--cost", type=float, default=0.3,
+                    help="round-trip cost per trade in %% (brokerage, STT, charges, slippage); 0 = none")
     args = ap.parse_args()
     fn = n.evaluate if args.strict else n.evaluate_relaxed
 
@@ -179,7 +193,7 @@ def main():
     if not rows:
         sys.exit("\nThe scanner gave no picks in this period.")
 
-    res = pd.DataFrame(rows)
+    res = apply_costs(pd.DataFrame(rows), args.cost)
     res["Month"] = [f"{d:%b %Y}" for d in res["Purchase Date"]]
     res["Score Band"] = pd.cut(res["Swing Score"], [0, 64, 69, 74, 100], labels=["60-64", "65-69", "70-74", "75+"]).astype(str)
     by_month = bp.summary(res, "Month", "Month")
@@ -204,9 +218,12 @@ def main():
         f"A stock is not bought again while an earlier pick of it is still open: {repeats} repeat picks were left out.",
         f"NIFTY over the same period: {n0:,.0f} to {n1:,.0f} ({(n1 / n0 - 1) * 100:+.1f}%). "
         f"NIFTY regime on the scan days: {reg}.",
+        (f"Costs: {args.cost:.2f}% of the amount invested is taken off every trade that was bought "
+         "(delivery STT 0.1% each side, stamp duty, exchange and DP charges, brokerage and some slippage)."
+         if args.cost else "Brokerage, taxes and slippage are not deducted."),
         f"Money: quantity is sized for Rs 1L capital per trade idea, but taking EVERY pick needed up to "
         f"Rs {peak:,.0f} tied up at one time. Total Gain/Loss Rs is the sum over all trades, not the return on Rs 1L.",
-    ] + bp.NOTES[1:]
+    ] + [x for x in bp.NOTES[1:] if not x.startswith("Prices are Yahoo")]
 
     bp.OUT_DIR.mkdir(parents=True, exist_ok=True)
     path = bp.write(res, bp.OUT_DIR / f"Backtest6Months_{args.universe}_{bp.day_tag(datetime.now())}.xlsx",
