@@ -1,0 +1,59 @@
+# Save in the repo as .github/workflows/backtest-2y.yml
+# Runs the scanner backtest over a long period on GitHub's machines (they can download Yahoo prices).
+# Start it from the Actions tab: "Scanner backtest (2 years)" -> "Run workflow".
+# The Excel result is saved in REPORTS/ and also attached to the run as an artifact.
+name: Scanner backtest (2 years)
+on:
+  workflow_dispatch:
+    inputs:
+      months:
+        description: "How many months back to test"
+        default: "24"
+      universe:
+        description: "Stocks to scan (NSE_LISTED = same as the evening scan, NIFTY500 = faster)"
+        default: "NSE_LISTED"
+      cost:
+        description: "Round-trip cost per trade in % (brokerage, STT, charges, slippage)"
+        default: "0.3"
+permissions:
+  contents: write              # the result is committed into REPORTS/
+jobs:
+  backtest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350       # GitHub's limit is 6 hours
+    env:
+      TZ: Asia/Kolkata
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install yfinance pandas numpy openpyxl requests
+      - name: Run backtest
+        working-directory: Equity/backtest
+        run: |
+          python backtest_6months.py --months "${{ inputs.months }}" --universe "${{ inputs.universe }}" \
+            --cost "${{ inputs.cost }}" --period 5y | tee "backtest_log.txt"
+      - name: Find the result file
+        id: out
+        run: echo "file=$(ls -t Equity/backtest/output/Backtest6Months_*.xlsx | head -n 1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: backtest-${{ inputs.months }}m-${{ github.run_id }}
+          path: |
+            ${{ steps.out.outputs.file }}
+            Equity/backtest/backtest_log.txt
+      - name: Save result in the repo (REPORTS/)
+        if: ${{ steps.out.outputs.file != '' }}
+        env:
+          FILE: ${{ steps.out.outputs.file }}
+        run: |
+          name="Backtest_${{ inputs.months }}m_${{ inputs.universe }}_cost${{ inputs.cost }}_$(date +%Y-%m-%d_%H%M)"
+          cp "$FILE" "REPORTS/$name.xlsx"
+          cp Equity/backtest/backtest_log.txt "REPORTS/$name.txt"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add REPORTS/
+          git commit -m "Backtest result: $name"
+          git pull --rebase --autostash origin "$GITHUB_REF_NAME"
+          git push origin "HEAD:$GITHUB_REF_NAME"
